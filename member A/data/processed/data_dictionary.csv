@@ -1,0 +1,10 @@
+﻿column,description,role,note
+month,月份，YYYY-MM,时间索引,118 个自然月连续
+port_ret,策略扣费前月收益,辅助分析,小数；0.01 表示 1%
+port_ret_net,策略扣费后月收益,主分析计算,已扣除佣金和印花税
+bench_ret,历史沪深 300 成分等权基准毛月收益,比较基准,毛收益口径
+excess_ret,策略毛收益减基准收益,稳健性对照,excess_ret=port_ret-bench_ret
+excess_ret_net,策略扣费后收益减基准收益,主分析变量,excess_ret_net=port_ret_net-bench_ret
+index_ret,沪深 300 价格指数月收益,辅助基准,权重结构与主基准不同
+n_hold,月末正权重持仓数,数据检查,目标持仓 30 只
+turnover,调仓半换手率,数据检查,无调仓月份为 0
