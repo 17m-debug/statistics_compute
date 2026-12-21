@@ -1,0 +1,16 @@
+{
+  "months": 118,
+  "monthly_excess_mean": 0.0026524985865114662,
+  "monthly_excess_std": 0.042061337485734485,
+  "skewness": 0.400947471381049,
+  "excess_kurtosis": 0.9103413357168941,
+  "pearson_kurtosis": 3.910341335716894,
+  "rolling_12m_mean": 0.004528109760701826,
+  "rolling_12m_std": 0.11128723517118985,
+  "index_valid_months": 118,
+  "benchmark_index_correlation": 0.9444998080866882,
+  "port_ret_annualized": 0.055005356201132116,
+  "port_ret_net_annualized": 0.053623515196784766,
+  "bench_ret_annualized": 0.026192137694500683,
+  "index_ret_annualized": 0.019063191915174027
+}

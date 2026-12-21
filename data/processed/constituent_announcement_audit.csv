@@ -1,0 +1,5 @@
+code,expected_member,actual_member
+sz.002797,True,True
+sh.600297,True,True
+sh.600011,False,False
+sh.601898,False,False

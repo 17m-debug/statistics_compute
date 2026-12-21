@@ -1,0 +1,416 @@
+---
+title: "A 股低估值策略：数据采集与回测报告"
+subtitle: "沪深 300 历史股票池 · 季度调仓 · 2017.01—2026.10"
+author: "南开大学《数据采集方法》课程大作业"
+date: "2026年11月17日"
+lang: zh-CN
+output:
+  html_document:
+    toc: true
+    toc_float:
+      collapsed: false
+      smooth_scroll: true
+    toc_depth: 2
+    number_sections: true
+    theme: flatly
+    highlight: tango
+    code_folding: hide
+    self_contained: true
+    mathjax: null
+    css: report.css
+    fig_caption: true
+---
+
+```{r setup, include=FALSE}
+project_root <- normalizePath("..", mustWork = TRUE)
+knitr::opts_knit$set(root.dir = project_root)
+png_type <- if (Sys.info()[["sysname"]] == "Darwin") "quartz" else "cairo"
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = TRUE,
+                      fig.width = 11, fig.height = 5.5, dpi = 160,
+                      dev = "png", dev.args = list(type = png_type),
+                      fig.align = "center", out.width = "100%")
+library(ggplot2)
+options(stringsAsFactors = FALSE, scipen = 8)
+pct <- function(x, digits = 2) ifelse(is.na(x), "—", sprintf(paste0("%.", digits, "f%%"), 100 * x))
+num <- function(x, digits = 4) sprintf(paste0("%.", digits, "f"), x)
+read_data <- function(name) read.csv(file.path(project_root, "data", "processed", name),
+                                    fileEncoding = "UTF-8", check.names = FALSE)
+d <- read_data("excess_returns.csv")
+same <- read_data("excess_returns_same_close.csv")
+holdings <- read_data("holdings.csv")
+universe <- read_data("universe_checks.csv")
+coverage <- read_data("price_coverage.csv")
+coverage$coverage_ok <- toupper(trimws(as.character(coverage$coverage_ok))) %in% c("TRUE", "T", "1")
+execution <- read_data("execution_checks.csv")
+inventory <- read_data("raw_inventory.csv")
+financial <- read_data("financial_audit.csv")
+return_check <- read_data("return_audit.csv")
+corrections <- read_data("constituent_correction_audit.csv")
+announcement <- read_data("constituent_announcement_audit.csv")
+trades <- read_data("trades.csv")
+expected_months <- format(seq(as.Date("2017-01-01"), as.Date("2026-10-01"), by = "month"), "%Y-%m")
+required <- c("port_ret", "port_ret_net", "bench_ret", "excess_ret", "excess_ret_net")
+stopifnot(identical(d$month, expected_months), identical(d$month, same$month),
+          nrow(d) == 118L, !anyNA(d[required]),
+          all(is.finite(as.matrix(d[required]))),
+          max(abs(d$excess_ret - (d$port_ret - d$bench_ret))) < 1e-10,
+          max(abs(d$excess_ret_net - (d$port_ret_net - d$bench_ret))) < 1e-10,
+          all(table(holdings$rebal_date) == 30), all(coverage$coverage_ok))
+n_month <- nrow(d)
+n_stocks <- sum(grepl("_adjusted[.]parquet$", inventory$file))
+n_daily <- sum(inventory$rows[grepl("_adjusted[.]parquet$", inventory$file)])
+n_rebal <- length(unique(holdings$rebal_date))
+annualized <- function(r) prod(1 + r)^(12 / length(r)) - 1
+monthly_dd <- function(r) { wealth <- c(1, cumprod(1 + r)); wealth / cummax(wealth) - 1 }
+metrics <- function(r) c(cumulative = prod(1 + r) - 1, annualized = annualized(r),
+                         volatility = sd(r) * sqrt(12), max_drawdown = min(monthly_dd(r)))
+series <- c("port_ret", "port_ret_net", "bench_ret", "index_ret")
+series_names <- c("策略（毛收益）", "策略（扣费后）", "历史成分等权基准", "沪深300价格指数（辅助）")
+performance <- t(vapply(d[series], metrics, numeric(4)))
+rownames(performance) <- series_names
+has_index <- all(is.finite(d$index_ret))
+stopifnot(has_index)
+month_start <- as.Date(paste0(d$month, "-01"))
+month_end <- as.Date(format(month_start + 32, "%Y-%m-01")) - 1
+plot_dates <- c(month_start[1] - 1, month_end)
+font <- if (Sys.info()[["sysname"]] == "Darwin") "Arial Unicode MS" else "sans"
+report_theme <- theme_minimal(base_size = 12, base_family = font) +
+  theme(plot.title = element_text(face = "bold", size = 17, colour = "#18333c"),
+        plot.subtitle = element_text(colour = "#62757d", size = 11, margin = margin(b = 15)),
+        panel.grid.minor = element_blank(), panel.grid.major = element_line(colour = "#e5edef"),
+        legend.position = "bottom", legend.title = element_blank(),
+        legend.text = element_text(size = 10), plot.caption = element_text(hjust = 0, colour = "#62757d", size = 9),
+        plot.background = element_rect(fill = "white", colour = NA),
+        plot.margin = margin(14, 18, 12, 12))
+chart_colours <- c("策略（毛收益）" = "#0f766e", "策略（扣费后）" = "#3276ab", "历史成分等权基准" = "#be7c28")
+dir.create(file.path(project_root, "reports", "figures"), recursive = TRUE, showWarnings = FALSE)
+```
+
+<div class="lede">本报告整理真实数据的采集与清洗过程、固定规则的低估值选股策略及其历史回测结果，为后续重叠收益的区间估计研究提供月度超额收益序列。</div>
+
+```{r headline, results='asis'}
+cat(sprintf('<div class="metric-grid"><div class="metric"><span class="label">策略扣费后年化收益</span><span class="value">%s</span><span class="detail">默认：下一交易日收盘执行</span></div><div class="metric"><span class="label">等权基准年化收益</span><span class="value">%s</span><span class="detail">相同历史股票池 · 毛收益</span></div><div class="metric"><span class="label">有效收益月份</span><span class="value">%d</span><span class="detail">2017年1月至2026年10月</span></div></div>',
+            pct(performance[2, "annualized"]), pct(performance[3, "annualized"]), n_month))
+```
+
+<div class="note"><strong>结果口径：</strong>这是基于后复权价格、理论收盘价成交的组合回测，不是实际账户收益。行业采用当前快照，且有一条执行日停牌记录。历史表现及其与基准的差异不能直接说明超额收益具有统计显著性。</div>
+
+# 数据收集与清洗
+
+## 研究样本与来源
+
+原始数据于 **2026年11月16日**完成采集，报告在此基础上生成，不在编织文档时重新请求市场数据。研究收益区间为 **2017-01 至 2026-10**；初始持仓在 **2016-12-30** 建立。历史股票池按季度末确定，不能用当前沪深300成分股回填历史。
+
+```{r data-overview}
+data_summary <- data.frame(
+  项目 = c("历史股票池快照", "各期成分数量", "历史涉及股票", "股票日线记录", "有效收益月份", "选股信号记录", "持有期覆盖核查"),
+  数量或范围 = c(paste0(n_rebal, "期"), paste0(min(universe$constituents), "—", max(universe$constituents), "只"),
+                paste0(n_stocks, "只"), paste0(format(n_daily, big.mark = ","), "行"), paste0(n_month, "个月，主列缺失0个"),
+                paste0(nrow(holdings), "条，每期30只"), paste0(sum(coverage$coverage_ok), "/", nrow(coverage), "只股票")))
+knitr::kable(data_summary, caption = "表1　数据覆盖与最终样本")
+```
+
+| 数据内容 | BaoStock 接口或补充资料 | 用途 |
+|:--|:--|:--|
+| 交易日历 | `query_trade_dates` | 确定季度末、月末和下一交易日 |
+| 历史沪深300成分 | `query_hs300_stocks(date=...)` | 还原每个信号日的股票池 |
+| 日线、估值、ST和交易状态 | `query_history_k_data_plus` | 选股与组合计价；收益使用 `adjustflag=1` |
+| 行业与证券基本信息 | `query_stock_industry`、`query_stock_basic` | 金融业筛选、上市及退市信息核查 |
+| 沪深300价格指数日线 | `sh.000300` 的日线行情 | 计算辅助基准月收益 |
+| 季度盈利、分红、复权因子样本 | `query_profit_data`、`query_dividend_data`、`query_adjust_factor` | 财务公告日和复权口径抽查，不是全股票池财务数据库 |
+| 当时公布的指数调整名单 | 上交所公告、同期研究报告及保存的中证调整表 | 修正三期接口快照遗漏 |
+
+## 采集流程与缺失处理
+
+1. 下载交易日历，取每个季度最后一个交易日，共40个信号日。
+2. 串行查询当日历史沪深300成分，检查成分数量、重复代码，以及 `updateDate` 不晚于信号日。
+3. 依据当时已公开且已生效的调整名单修正已发现的快照遗漏。
+4. 汇总607只历史成分股，按每只股票可能影响回测的持有区间采集日线。结束日期覆盖其最后一次入选股票池之后，下一次调仓的实际执行日；不以自然季度末偏移代替交易日历。
+5. 每个请求完成即保存 Parquet，原始字段保留供应商字符串形式。`requests.jsonl` 记录时间、参数、文件名和返回行数；失败最多重试三次，已完成文件可断点复用。下载过程不并发请求 BaoStock。
+6. 构造策略时将空字符串转换为缺失值，将价格和估值转换为数值。非正价格按缺失处理；价格仅前向填充，禁止后向填充。
+7. 生成月度收益、持仓、交易与核查表。每只股票同时检查请求区间及实际末日，存续股票数据被截断时停止生成收益。
+
+停牌期间沿用已知价格、收益记为零；退市后按最后可得价格冻结，等价于按最后价变现并持有无息现金。换股合并、实际清算损失没有逐事件还原。行业缺失的股票被排除出策略，但保留在理论等权基准中，各期行业缺失最多 **`r max(universe$missing_industry)`只**。
+
+## 三期历史成分遗漏的修正
+
+仅检查“每期300只”无法保证股票池正确。原始接口在下列三期遗漏了已经生效的定期调整。原始快照保留，修正另存于 `config/constituent_corrections.csv`，逐条记录公告日、生效日、证据日期、代码、调入/调出方向与来源。
+
+```{r component-corrections}
+fix_table <- corrections[c("rebal_date", "original_update", "additions", "removals", "corrected_constituents", "difference_with_later_snapshot")]
+names(fix_table) <- c("目标信号日", "原始更新日", "调入", "调出", "修正后数量", "与后一期快照差异")
+knitr::kable(fix_table, caption = "表2　历史股票池修正与交叉核对")
+```
+
+三期分别按25、28、15对已公布的调入/调出代码重建，共 **136条修正记录**。后一期接口快照只用于独立核对，不参与决定当期股票池。重建结果与后一期快照一致，不意味着已穷尽全样本的所有数据源错误。
+
+依据见文末参考资料[2]—[5]。另对2016年末股票池抽查第一创业、广汇汽车调入，以及华能国际、中煤能源调出，共4项与公告一致[6]。
+
+# 投资策略与回测设计
+
+## 固定选股规则
+
+采用**沪深300低市盈率等权策略**。参数事先写定，不根据样本收益调参。
+
+| 环节 | 规则 |
+|:--|:--|
+| 信号日期 | 每季度最后一个交易日 |
+| 股票池 | 信号日的历史沪深300成分，应用已核实的公告修正 |
+| 剔除规则 | 金融行业、行业缺失、ST、停牌、PE缺失或非正、价格不可用 |
+| 价值信号 | `EP = 1 / peTTM`，数值越大代表市盈率越低 |
+| 选股数量 | EP最高的30只；PE相同时按股票代码排序 |
+| 目标权重 | 每只1/30 |
+| 季度内持有 | 固定份额，不再次平衡，权重随价格漂移 |
+| 默认执行时点 | 季度末形成信号，下一交易日收盘调仓；执行日当天先计入旧持仓收益 |
+| 初始条件 | 2016-12-30建立初始组合，初始建仓费发生在研究收益区间之外 |
+
+金融业按当前证监会行业快照中 `industry` 的 J前缀及金融行业名称识别。剔除金融是为避免低PE组合被银行、保险等集中占据；当前行业快照及缺失行业剔除仍可能引入历史分类与筛选偏差。
+
+## 主基准、辅助基准和收益定义
+
+**主基准**为同一信号日全部300只历史成分的等权组合，不应用策略的行业、ST和估值筛选，采用相同执行时点与后复权价格。基准是理论组合，包含停牌成分。**辅助基准**为沪深300价格指数，不含现金分红，且使用自由流通市值加权，与主基准的权重结构不同。
+
+月度超额收益定义为 `excess_ret = port_ret − bench_ret`；扣费超额为 `excess_ret_net = port_ret_net − bench_ret`。基准在这两种对比中都使用毛收益。
+
+累计收益使用各组合自身月收益复合计算：
+
+```text
+累计收益(T) = ∏[1 + 月收益(t)] − 1
+年化收益   = ∏[1 + 月收益(t)]^(12 / 月份数) − 1
+```
+
+因此，**不能把月度超额收益直接连乘，解释为策略与基准的累计收益差**。12个月滚动超额也是两组合各自复合12个月收益之差。
+
+BaoStock采用涨跌幅复权法[1]，后复权收益并非严格的现金分红再投资总收益。主策略与等权基准统一使用这种调整价格口径，以保持二者可比。
+
+## 交易成本
+
+调仓前先计算价格漂移后的权重，令 `Δw = 目标权重 − 调仓前权重`，买入比例为正权重变化之和，卖出比例为负权重变化绝对值之和。
+
+```text
+半换手率 = (买入比例 + 卖出比例) / 2
+交易成本 = 0.0003 × (买入比例 + 卖出比例) + 卖出税率 × 卖出比例
+```
+
+单边佣金0.03%；卖出印花税在2023-08-28前按0.1%、此后按0.05%。成本在执行当月扣除，净值逐次乘以 `1 − 当次成本`；不能将半换手率直接乘单边费率。初始建仓发生在样本外，未计入2017年1月收益。
+
+# 回测结果
+
+## 策略与基准累计收益
+
+以下图形以2016年末为共同起点，累计收益均从0%开始。实线比较策略毛收益与主基准；蓝色虚线展示策略扣费后的结果。
+
+```{r cumulative-returns, echo=TRUE, fig.cap="图1　策略与历史成分等权基准累计收益。各序列按自身月收益复合，2016年末累计收益为0%。"}
+plot_series <- c("port_ret", "port_ret_net", "bench_ret")
+plot_names <- series_names[1:3]
+cum_data <- do.call(rbind, lapply(seq_along(plot_series), function(j) {
+  data.frame(date = plot_dates,
+             cumulative_return = c(0, cumprod(1 + d[[plot_series[j]]]) - 1),
+             series = plot_names[j])
+}))
+cum_data$series <- factor(cum_data$series, levels = plot_names)
+p_cum <- ggplot(cum_data, aes(date, cumulative_return, colour = series, linetype = series)) +
+  geom_hline(yintercept = 0, linewidth = .35, colour = "#a6b6ba") +
+  geom_line(linewidth = .9) +
+  scale_colour_manual(values = chart_colours) +
+  scale_linetype_manual(values = c("solid", "longdash", "solid")) +
+  scale_x_date(date_breaks = "2 years", date_labels = "%Y", expand = expansion(mult = c(.01, .02))) +
+  scale_y_continuous(labels = function(x) paste0(round(100 * x), "%")) +
+  labs(title = "低估值组合与等权基准的累计表现",
+       subtitle = "2017年1月—2026年10月｜季度选股30只｜默认下一交易日收盘执行",
+       x = NULL, y = "累计收益",
+       caption = "数据：BaoStock历史行情与成分；三期股票池按同期公告修正。理论收盘价成交，非实际账户收益。") +
+  report_theme
+print(p_cum)
+ggsave(file.path(project_root, "reports", "figures", "cumulative_returns.png"), p_cum,
+       width = 11, height = 5.5, dpi = 180, type = png_type, bg = "white")
+```
+
+样本末，策略毛累计收益为 **`r pct(performance[1,"cumulative"])`**，扣费后为 **`r pct(performance[2,"cumulative"])`**，等权基准为 **`r pct(performance[3,"cumulative"])`**。这些是各组合的复合累计收益，不能用年化收益简单乘以研究年数替代。
+
+## 收益与风险指标
+
+```{r performance-table}
+perf_table <- data.frame(组合 = rownames(performance),
+                         累计收益 = pct(performance[, "cumulative"]),
+                         年化收益 = pct(performance[, "annualized"]),
+                         年化波动率 = pct(performance[, "volatility"]),
+                         月末最大回撤 = pct(performance[, "max_drawdown"]), check.names = FALSE)
+knitr::kable(perf_table, row.names = FALSE, caption = "表3　全样本表现（2017-01至2026-10）")
+write.csv(data.frame(组合 = rownames(performance), performance, row.names = NULL),
+          file.path(project_root, "reports", "performance_metrics.csv"), row.names = FALSE, fileEncoding = "UTF-8")
+```
+
+年化波动率为月收益样本标准差乘以 `sqrt(12)`，是便于比较的月频尺度换算，不保证在自相关下等于实际年度波动率。最大回撤依据包含初始净值1的月末净值计算，**不包含月内更深的回撤**。未估计无风险利率，因此不报告夏普比率。
+
+策略毛年化收益高于等权基准 **`r num(100*(performance[1,"annualized"] - performance[3,"annualized"]),2)`个百分点**；扣费后年化收益为 **`r pct(performance[2,"annualized"])`**。两组合年化收益之差不是月度超额收益序列的几何年化值。
+
+```{r drawdowns, fig.height=3.8, fig.cap="图2　月末净值回撤，包含样本开始前的初始净值1。"}
+dd_data <- do.call(rbind, lapply(c(2,3), function(j) data.frame(
+  date = plot_dates, drawdown = monthly_dd(d[[series[j]]]), series = series_names[j])))
+p_dd <- ggplot(dd_data, aes(date, drawdown, colour = series)) +
+  geom_hline(yintercept = 0, colour = "#a6b6ba", linewidth = .35) + geom_line(linewidth = .8) +
+  scale_colour_manual(values = chart_colours) +
+  scale_x_date(date_breaks = "2 years", date_labels = "%Y") +
+  scale_y_continuous(labels = function(x) paste0(round(100 * x), "%")) +
+  labs(title = "累计收益之外：月末回撤", x = NULL, y = "较历史高点的回撤") + report_theme
+print(p_dd)
+ggsave(file.path(project_root, "reports", "figures", "monthly_drawdowns.png"), p_dd,
+       width = 11, height = 3.8, dpi = 180, type = png_type, bg = "white")
+```
+
+## 分年度表现
+
+```{r annual-returns}
+years <- substr(d$month, 1, 4)
+annual <- do.call(rbind, lapply(unique(years), function(y) {
+  x <- d[years == y, ]
+  r <- vapply(x[series], function(z) prod(1 + z) - 1, numeric(1))
+  data.frame(年度 = if (nrow(x) < 12) paste0(y, "（1—", nrow(x), "月）") else y,
+             策略毛收益 = pct(r[1]), 策略扣费后 = pct(r[2]), 等权基准 = pct(r[3]),
+             价格指数 = pct(r[4]), 毛收益差 = pct(r[1] - r[3]), row.names = NULL)
+}))
+knitr::kable(annual, caption = "表4　自然年度复合收益；2026年仅覆盖1—10月，不年化")
+```
+
+“毛收益差”是本年策略复合收益减等权基准复合收益，不是月度超额的直接连乘。年度结果用于观察样本表现是否集中于个别年份，没有据此重新筛选参数。
+
+## 执行时点对照
+
+为与交接文件中的同日收盘约定核对，另保留同日收盘版本。该版本假设已知当日收盘估值后仍能按相同收盘价成交，属于更强的理想化假设。
+
+```{r timing-comparison}
+timing <- data.frame(
+  执行约定 = c("下一交易日收盘（主结果）", "信号日同日收盘（对照）"),
+  策略毛年化 = pct(c(annualized(d$port_ret), annualized(same$port_ret))),
+  策略净年化 = pct(c(annualized(d$port_ret_net), annualized(same$port_ret_net))),
+  等权基准年化 = pct(c(annualized(d$bench_ret), annualized(same$bench_ret))))
+knitr::kable(timing, caption = "表5　执行时点对照，选股信号保持一致")
+```
+
+两版策略毛月收益的最大绝对差异为 **`r num(100*max(abs(d$port_ret - same$port_ret)),2)`个百分点**。保留两版是为了说明执行时点的影响，不是选择收益更高的版本作为主结果。
+
+# 数据核查与适用边界
+
+## 财务公告日核查
+
+对浦发银行、宝钢股份、贵州茅台、平安银行和格力电器，分别检查2019-03-29实际信号日及2019-04-30集中披露日。只使用 `pubDate ≤ 观察日` 的最新报告，以不复权收盘价计算 `EP = epsTTM / close`，与供应商 `1 / peTTM` 比较。
+
+```{r financial-check}
+fin_table <- financial[c("code", "date", "pubDate", "ep_asof", "ep_vendor", "relative_difference")]
+fin_table$ep_asof <- num(fin_table$ep_asof, 6)
+fin_table$ep_vendor <- num(fin_table$ep_vendor, 6)
+fin_table$relative_difference <- pct(fin_table$relative_difference, 4)
+names(fin_table) <- c("股票代码", "观察日", "使用报告公告日", "公告日对齐EP", "供应商EP", "相对差异")
+knitr::kable(fin_table, caption = "表6　5只股票、两个观察日的EP核对")
+```
+
+共`r nrow(financial)`条记录，最大相对差异 **`r pct(max(financial$relative_difference),4)`**，超过10%的记录为 **`r sum(financial$relative_difference > .1)`条**。复权与不复权请求返回的PE一致。
+
+这是有限样本核查，不能证明全部历史PE都没有事后修订。公告日期也不包含精确到时分的可得时间。本报告不把有限抽查表述为全样本财务时点验证。
+
+## 复权收益核查
+
+```{r adjustment-check}
+ret_table <- data.frame(股票 = return_check$code, 月份 = return_check$month,
+  后复权收益 = pct(return_check$adjusted_return, 4),
+  现金分红简单手算 = pct(return_check$cash_hand_return, 4),
+  交易所前收价连乘 = pct(return_check$exchange_chain_return, 4),
+  复权与连乘误差 = format(return_check$adjustment_chain_error, scientific = TRUE, digits = 2))
+knitr::kable(ret_table, caption = "表7　含现金分红月份的收益口径抽查")
+```
+
+后复权月收益与逐日“收盘价/除权参考前收盘价”的连乘结果基本一致，最大绝对误差为 **`r format(max(abs(return_check$adjustment_chain_error)), scientific=TRUE, digits=3)`**。现金分红简单手算为“期末持股市值加当月税前现金分红，再除以期初市值减1”，未考虑现金到账后的具体再投资时点；与后复权收益最大相差 **`r sprintf("%.4f",100*max(abs(return_check$adjusted_return-return_check$cash_hand_return)))`个百分点**。差异应按口径解释，而不是强制将两者改成一致。
+
+## 成交、行业与退市假设
+
+```{r nontrading-executions}
+unavailable <- execution[is.na(execution$tradestatus) | execution$tradestatus != 1, ]
+knitr::kable(unavailable, col.names = c("信号日", "执行日", "股票代码", "交易状态"),
+             caption = "表8　目标持仓执行日停牌或状态缺失记录")
+```
+
+1. **执行日停牌**：`r nrow(execution)`条目标持仓执行记录中有`r nrow(unavailable)`条不能按普通交易状态解释。2019-04-01格力电器停牌，该次仍按参考收盘价理想化调仓，没有模拟延迟订单。因此本报告不声称主序列可逐笔成交。
+2. **当前行业快照**：历史行业变更未完整还原；行业缺失剔除可能更容易排除已退市公司，造成额外筛选偏差。历史股票池并不自动消除这一偏差。
+3. **退市及公司行动**：按最后价变现并持现金是一种简化，可能高估实际清算价值；吸收合并、换股和配股没有逐笔模拟。
+4. **交易摩擦**：已计佣金与卖出印花税，但未模拟涨跌停排队、冲击成本、整手约束和执行日其他成交限制。主基准为未扣费理论等权组合。
+5. **基准口径**：等权基准与价格指数月收益相关系数为 **`r num(cor(d$bench_ret,d$index_ret),4)`**。年化差异同时包含权重结构与价格调整口径差别，不能全部解释为股息率。
+
+# 交给后续统计分析的数据
+
+主文件为 `data/processed/excess_returns.csv`，每行一个月，收益以小数表示：0.01代表1%。只需两列时，直接使用 `excess_returns_for_R.csv`。
+
+```{r excess-summary}
+x <- d$excess_ret
+n <- length(x)
+z <- (x - mean(x)) / sd(x)
+sample_skew <- n / ((n-1)*(n-2)) * sum(z^3)
+sample_excess_kurt <- n*(n+1)/((n-1)*(n-2)*(n-3))*sum(z^4) - 3*(n-1)^2/((n-2)*(n-3))
+rolling_excess <- vapply(seq.int(12,n), function(i) {
+  j <- (i-11):i
+  prod(1+d$port_ret[j]) - prod(1+d$bench_ret[j])
+}, numeric(1))
+desc <- data.frame(指标 = c("月度毛超额均值", "月度毛超额样本标准差", "偏度（样本修正）", "超额峰度（正态=0）", "Pearson峰度（正态=3）", "12个月滚动超额均值", "12个月滚动超额标准差", "有效滚动窗口数"),
+                   数值 = c(pct(mean(x),4),pct(sd(x),4),num(sample_skew),num(sample_excess_kurt),num(sample_excess_kurt+3),
+                            pct(mean(rolling_excess),4),pct(sd(rolling_excess),4),as.character(length(rolling_excess))))
+knitr::kable(desc, caption = "表9　月度毛超额与重叠收益的描述统计")
+ac <- data.frame(滞后月数 = 1:12, 相关系数 = vapply(1:12, function(k) cor(head(x,-k),tail(x,-k)), numeric(1)))
+knitr::kable(ac, digits = 6, caption = "表10　月度毛超额1—12阶相关系数（逐滞后两段序列的Pearson相关）")
+```
+
+118个月仅对应约10个不重叠的年度区间；107个滚动12个月窗口彼此高度重叠。后续应结合模拟与适合依赖数据的区间估计方法，不能把全部滚动窗口当作独立观测直接作普通t推断。本报告只提供描述和数据，不开展显著性检验。
+
+```{r r-handoff, echo=TRUE, eval=FALSE}
+d <- read.csv("data/processed/excess_returns.csv")
+stopifnot(nrow(d) == 118L, !anyNA(d$excess_ret))
+monthly_excess <- d[c("month", "excess_ret")]
+monthly_excess_net <- d[c("month", "excess_ret_net")]
+```
+
+# 重现步骤与文件清单
+
+本R Markdown读取已冻结的CSV，并由R重新计算累计收益、年化收益、月末回撤、年度收益与描述统计；不依赖手工填入结果，也不调用Python重跑采集。
+
+```bash
+cd "/Users/mafy/statistics compute/大作业"
+Rscript scripts/render_report.R
+```
+
+若缺少依赖，先在R中安装 `rmarkdown`、`knitr`、`ggplot2`，并确保Pandoc可用。当前macOS使用Arial Unicode MS绘制中文图；其他系统如需中文字体，可调整setup块的 `font`。原始数据的完整重建命令见项目README，数据管线为：
+
+```bash
+.venv/bin/python scripts/01_download.py
+.venv/bin/python scripts/02_build_strategy.py
+.venv/bin/python scripts/02_build_strategy.py --same-close
+.venv/bin/python scripts/03_checks.py
+```
+
+| 文件或目录 | 内容 |
+|:--|:--|
+| `reports/value_strategy_report.Rmd` | 可执行报告源文件 |
+| `reports/value_strategy_report.html` | 自包含HTML；图表与样式已嵌入，可离线查看 |
+| `reports/figures/cumulative_returns.png` | 独立导出的累计收益对比图 |
+| `reports/figures/monthly_drawdowns.png` | 独立导出的月末回撤图 |
+| `reports/performance_metrics.csv` | 由R计算的数值型表现指标，小数口径 |
+| `data/raw/` | 原始Parquet、请求日志和修正依据副本 |
+| `data/processed/holdings.csv`、`trades.csv` | 目标持仓、信号与执行日期、买卖比例及成本 |
+| `data/processed/checks.md`、各核查CSV | 核查证据与适用边界 |
+| `data/processed/raw_inventory.csv` | 原始Parquet行数、字节数及SHA-256 |
+
+<details><summary>本次编织环境（R sessionInfo）</summary>
+
+```{r session-info}
+sessionInfo()
+```
+
+</details>
+
+# 参考资料
+
+1. [BaoStock复权因子简介](https://www.baostock.com/helpdocs/pdf/BaoStock复权因子简介.pdf)：解释涨跌幅复权与现金分配收益的口径差异；[BaoStock API文档](https://www.baostock.com/baostock/index.php/Python_API文档)。
+2. [上交所2021-05-28指数样本调整公告](https://www.sse.com.cn/market/sseindex/diclosure/c/c_20210528_5476672.shtml)：2021年6月调整的生效时间及部分调入调出股票。
+3. [2021-06-15转载的中证完整调整表](https://blog.sina.com.cn/s/blog_3f172d630102z2qx.html)：用于核对2021年6月的25对代码；与官方公告及后一期快照交叉核对。
+4. [华泰期货2021-12-09报告，第3页表3](https://www.htfc.com/wz_upload/png_upload/20211209/163900625821236d931.pdf)：用于核对2021年12月的28对代码。
+5. [2022-11-26报道及其中保存的中证官网调整表截图](https://stock.jrj.com.cn/2022/11/26191537168991.shtml)：用于核对2022年12月的15对代码；截图已保存在原始数据目录。
+6. [上交所2016-11-28指数样本调整公告](https://www.sse.com.cn/market/sseindex/diclosure/c/c_20161128_4207421.shtml)：用于2016年末股票池的4项抽查。
+7. [沪深300指数编制方案](https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/000300_Index_Methodology_cn.pdf)：辅助理解市值加权价格指数与本报告等权基准的差别。

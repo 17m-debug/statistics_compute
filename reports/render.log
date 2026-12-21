@@ -1,0 +1,44 @@
+
+
+processing file: value_strategy_report.Rmd
+1/31                        
+2/31 [setup]                
+3/31                        
+4/31 [headline]             
+5/31                        
+6/31 [data-overview]        
+7/31                        
+8/31 [component-corrections]
+9/31                        
+10/31 [cumulative-returns]   
+11/31                        
+12/31 [performance-table]    
+13/31                        
+14/31 [drawdowns]            
+15/31                        
+16/31 [annual-returns]       
+17/31                        
+18/31 [timing-comparison]    
+19/31                        
+20/31 [financial-check]      
+21/31                        
+22/31 [adjustment-check]     
+23/31                        
+24/31 [nontrading-executions]
+25/31                        
+26/31 [excess-summary]       
+27/31                        
+28/31 [r-handoff]            
+29/31                        
+30/31 [session-info]         
+31/31                        
+output file: value_strategy_report.knit.md
+
+/Users/mafy/.local/bin/pandoc +RTS -K512m -RTS value_strategy_report.knit.md --to html4 --from markdown+autolink_bare_uris+tex_math_single_backslash --output value_strategy_report.html --lua-filter /Users/mafy/Library/Frameworks/R.framework/Versions/4.6/Resources/library/rmarkdown/rmarkdown/lua/pagebreak.lua --lua-filter /Users/mafy/Library/Frameworks/R.framework/Versions/4.6/Resources/library/rmarkdown/rmarkdown/lua/latex-div.lua --lua-filter /Users/mafy/Library/Frameworks/R.framework/Versions/4.6/Resources/library/rmarkdown/rmarkdown/lua/table-classes.lua --embed-resources --standalone --variable bs3=TRUE --section-divs --table-of-contents --toc-depth 2 --variable toc_float=1 --variable toc_selectors=h1,h2 --variable toc_smooth_scroll=1 --variable toc_print=1 --template /Users/mafy/Library/Frameworks/R.framework/Versions/4.6/Resources/library/rmarkdown/rmd/h/default.html --syntax-highlighting tango --number-sections --variable theme=flatly --css report.css --include-in-header /var/folders/d0/hk78fdw154q33dqtpsbd1vj80000gn/T//RtmpXUoRDP/rmarkdown-str183bc1d85d791.html --variable code_folding=hide --variable code_menu=1 
+[WARNING] Could not load translations for zh-CN
+  translations/zh.yaml: 
+[WARNING] The term Abstract has no translation defined.
+
+Output created: value_strategy_report.html
+
+HTML 报告：/Users/mafy/statistics compute/大作业/reports/value_strategy_report.html
