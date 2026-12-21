@@ -1,0 +1,150 @@
+---
+title: "118 个月的回测，能证明低市盈率策略跑赢基准吗？"
+subtitle: "成员 C · 月度超额收益的统计推断与检验功效 | 2017.01 — 2026.10"
+output:
+  html_document:
+    self_contained: true
+    theme: null
+    mathjax: null
+    highlight: null
+---
+
+<style>
+body{max-width:960px;margin:48px auto;padding:0 5%;font:16px/1.8 system-ui,sans-serif;color:#173048}h1{line-height:1.35}h2{margin-top:46px;border-top:2px solid #177f78;padding-top:18px}h3,.subtitle,strong{color:#126c66}table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums;display:block;overflow:auto}td,th{padding:6px 14px;border-bottom:1px solid #dbe5eb;white-space:nowrap}th{background:#143650;color:white}tr:nth-child(even){background:#f1f7f7}img{max-width:100%;height:auto}blockquote{background:#eff8f5;border-left:4px solid #148579;margin:22px 0;padding:4px 20px}
+</style>
+
+```{r setup,include=FALSE}
+library(ggplot2)
+source("methods.R")
+knitr::opts_chunk$set(echo=FALSE,warning=FALSE,message=FALSE,fig.width=9,fig.height=4,dpi=120,fig.path="figures/")
+d=load_data()$main
+x=d$excess_ret_net
+getr=function(f)read.csv(paste0("results/",f,".csv"),check.names=FALSE)
+m=getr("main");s=getr("sensitivity");r=getr("robustness");a=getr("power");h=getr("thresholds");v=getr("dynamic")
+pct=function(z,k=4)sprintf(paste0("%.",k,"f%%"),z*100)
+tab=function(df,nm)knitr::kable(df,format="html",col.names=nm,row.names=FALSE)
+pal=setNames(c("#355272","#008378","#CB641F","#8351A3"),labels4)
+theme_set(theme_minimal(base_size=12)+theme(legend.position="bottom",panel.grid.minor=element_blank(),strip.text=element_text(face="bold")))
+col4=scale_color_manual(values=pal,breaks=labels4,name=NULL)
+stopifnot(!any(m$reject),!any(s$reject),!any(r$reject),nrow(a)==240,all(v$months[1:4]==0))
+```
+
+> **结论**　策略扣费后累计收益 67.14%，历史成分等权基准为 28.95%。月均超额为 0.2543%，四种方法都无法在 5% 水平拒绝零或负均值。若真实月均超额为 0.25%，在拟合的 AR(3) 情形下，118 个月识别出正收益的概率仅为 6.2% 至 22.7%。
+
+## 01　先分清累计收益与统计证据
+
+累计收益分别由两条净值路径复利得到，描述这一次投资经历。推断对象是每月策略净收益减去同期基准毛收益的算术均值 μ。118 个月的样本标准差为 4.2045%，普通标准误约 0.3871%，观测均值只相当于 0.657 个标准误。即使累计收益差达 38.19 个百分点，月均优势仍可能被随机波动掩盖。
+
+研究假设为 H₀：μ ≤ 0，H₁：μ > 0。若单侧 95% 下限严格大于 0，则拒绝 H₀。双侧区间用于描述不确定性，区间长度以百分点计。此处直接使用 118 个单月观测，107 个重叠年度窗口属于另一项推断问题。
+
+```{r}
+tab(data.frame(m$method,pct(m$estimate),pct(m$lo),pct(m$hi),pct(m$lower),round(100*m$width,4),ifelse(m$reject,"拒绝","不拒绝")),c("方法","均值","双侧下端","双侧上端","单侧下限","长度","判定"))
+```
+
+```{r forest,fig.height=3.2}
+m$method=factor(m$method,rev(labels4))
+ggplot(m,aes(y=method,colour=method))+geom_vline(xintercept=0,linetype=2)+
+ geom_segment(aes(x=100*lo,xend=100*hi,yend=method),linewidth=1.6)+
+ geom_point(aes(x=100*estimate),size=3)+geom_point(aes(x=100*lower),shape=17,size=3)+
+ col4+labs(x="Monthly excess return (%)",y=NULL)+theme(legend.position="none")
+```
+
+图 1　线段为双侧 95% 区间，圆点为原样本均值，三角为单侧下限。普通 t 使用 117 个自由度，单侧 p 值约 0.256。四个三角都在零线左侧，尚不能确认长期均值为正，也无法据此断定策略无效。
+
+**计算约定**　Newey–West 用 Bartlett 权重、4 阶滞后、自协方差分母 n 和正态分位数。移动区块法（MBB）抽取有重叠的连续 6 个月区块，末块截短。平稳 Bootstrap（Stationary）允许首尾循环，区块长度服从均值为 6 的几何分布。两者均取 9,999 次重抽均值的 2.5%、97.5% 和 5% 分位数，使用 R 默认 type 7，主表种子 20261221。初算未指定随机种子，重抽端点有小幅差异。
+
+## 02　结论会随参数改变吗？
+
+Newey–West 取 1、3、4、6、12 阶。两种 Bootstrap 交叉使用 3、6、9、12 个月与 999、1,999、4,999、9,999 次重抽。37 组下限均小于零。
+
+```{r sensitivity}
+q=subset(s,is.na(B)|B==9999)
+q$parameter=ifelse(is.na(q$B),q$lag,q$L)
+ggplot(q,aes(parameter,width*100,color=method))+geom_line(linewidth=1)+geom_point(size=2.6)+col4+
+ scale_x_continuous(breaks=c(1,3,4,6,9,12))+labs(x="Lag or block length (months)",y="95% interval width (pp)")
+```
+
+图 2　固定重抽次数为 9,999，区间长度极差依次为 Newey–West 0.3254、移动区块 0.2946、平稳法 0.0496 个百分点。按这一标准，滞后阶数影响最大。若把重抽次数也纳入，移动区块极差增至 0.3618 个百分点，超过 Newey–West。改变次数主要影响分位数的模拟误差，单个种子下的极差不能当作一般性排名。
+
+**为什么移动区块区间偏左？** 以长度 6 为例，首月只出现在一个完整候选块里，中间月份最多出现在六个块里。这个样本首尾月份被低估权重后，计入末块截短的条件重抽均值期望只有 0.1380%，低于原均值 0.2543%。百分位区间中点约 0.1490%，还受到分布偏斜和有限重抽的影响。平稳法循环抽样使各位置边际等权。
+
+**为什么区间反而变窄？** 前三阶样本自相关约为 −0.122、−0.110、−0.167。均值方差取决于各月方差和跨月协方差之和，负协方差会抵消部分波动。Newey–West 在这里得到更小的长期方差估计，正相关占优时则可能相反。较窄也可能伴随覆盖不足，需结合模拟判断。
+
+## 03　四项稳健性检查
+
+```{r}
+cases=unique(r$scenario)
+rr=do.call(rbind,lapply(cases,function(k){u=subset(r,scenario==k);c(pct(u$estimate[1]),pct(u$lower))}))
+tab(data.frame(c("延迟净收益","延迟毛收益","同日净收益","前59个月","后59个月","双端缩尾"),rr),c("情形","月均","t 下限","NW 下限","MBB 下限","平稳法下限"))
+```
+
+- **交易成本**　扣费使月均超额减少约 1.10 个基点，基准始终采用毛收益。
+- **执行时点**　同日收盘成交的净超额略高，但依赖当日收盘估值，保留下一交易日执行为主结果。
+- **样本分段**　2017 年 1 月至 2021 年 11 月与 2021 年 12 月至 2026 年 10 月各 59 个月。后段均值明显较高，两段都未显著，不能据此确认结构突变。
+- **极端值**　把低于 −7.46% 和高于 8.67% 的月超额截至样本 2.5% 和 97.5% 分位点，保留时间顺序。均值降至 0.2122%，符号和检验判定不变。缩尾改变了估计对象，仅作敏感性诊断。
+
+## 04　十年样本能识别多大的优势？
+
+每组模拟 1,000 条序列，每条内部重抽 499 次以控制计算量。两个模型均使用真实月波动率 4.2045%。IID 为独立正态，AR(3) 用 Yule–Walker 拟合前三阶系数（−0.164、−0.155、−0.204），按理论自相关调整创新方差，预热 200 期。两者用于情景对照，均未模拟厚尾或波动聚集。
+
+各方法下限具有位置等变性，给整条零均值序列加 μ 时，下限也增加 μ。因此同一条路径可以比较所有效应量。功效为下限大于零的比例，单格蒙特卡洛标准误最多 1.58 个百分点。
+
+```{r sample-power,fig.height=5.6}
+pp=subset(a,mu>0);pp$effect=pct(pp$mu,2)
+ggplot(pp,aes(n,100*rate,color=method))+geom_hline(yintercept=80,linetype=2)+geom_line()+geom_point(size=1.4)+
+ facet_grid(model~effect)+col4+scale_x_continuous(breaks=c(36,118,360,600))+labs(x="Sample size (months)",y="Power (%)")
+```
+
+图 3　虚线为 80% 功效。即便延长到 600 个月，真实均值为 0.25% 时，两种模型下四种方法都没有达到目标。
+
+```{r effect-power}
+ggplot(subset(a,n==118),aes(mu*100,rate*100,color=method))+geom_hline(yintercept=80,linetype=2)+
+ geom_line(linewidth=.9)+geom_point(size=2)+facet_wrap(~model)+col4+labs(x="True monthly spread (%)",y="Rejection rate (%)")
+```
+
+图 4　固定 118 个月。横坐标为零时显示误拒率，正值时显示功效。
+
+```{r}
+wide=function(z,field){
+ keys=unique(z[c("model","method")])
+ for(u in sort(unique(z$mu))) keys=merge(keys,z[z$mu==u,c("model","method",field)],by=c("model","method")) |> (function(w){names(w)[ncol(w)]=pct(u,2);w})()
+ keys
+}
+w=wide(subset(a,n==118),"rate")
+w[3:7]=lapply(w[3:7],pct,k=1)
+tab(w,c("模型","方法","误拒率","0.25%","0.50%","0.75%","1.00%"))
+```
+
+在 AR(3) 下，普通 t 的误拒率仅 0.5%，非常保守。IID 下平稳法误拒率达 7.6%，高于名义 5%。方法间拒绝率差异部分来自检验松紧，不能直接把最高功效解释为最佳方法。
+
+### 首次达到 80% 功效的样本月数
+
+```{r}
+w=wide(h,"first80");w[is.na(w)]="未达到"
+tab(w,c("模型","方法","0.25%","0.50%","0.75%","1.00%"))
+```
+
+表中只比较 36、60、118、240、360、600 个月这六档，未达到表示所测网格全部低于 80%。在 0.50% 月均优势下，AR(3) 的三种依赖校正方法首次达标为 240 个月，IID 则为 600 个月。临界点受模拟误差和模型假设影响，不宜解读为精确最低样本量。
+
+## 05　把置信下限用作调仓信号
+
+从 2022 年 1 月开始，每月只用之前 60 个月计算单侧下限。下限为正才在下月采用价值组合，否则持有等权基准。共 58 次决策，不使用当月实现收益选仓。
+
+```{r signals}
+z=getr("decisions")
+lines=data.frame(month=rep(as.Date(paste0(z$month,"-01")),4),method=rep(labels4,each=nrow(z)),lb=unlist(z[3:6])*100)
+ggplot(lines,aes(month,lb,color=method))+geom_hline(yintercept=0,linetype=2)+geom_line(linewidth=.85)+col4+labs(x=NULL,y="One-sided lower bound (%)")
+```
+
+图 5　四条线始终低于零，最接近触发的是 Newey–West，最高下限仍为 −0.223%。因此四条动态净值曲线与基准完全重合。
+
+```{r}
+tab(data.frame(v$method,v$months,v$switches,pct(v$total,2),pct(v$annual,2),pct(v$vol,2),pct(v$drawdown,2)),c("方案","价值月数","切换次数","累计","年化","年化波动","最大回撤"))
+```
+
+同期一直持有价值组合（Value）赚取 23.78%，等权基准（Benchmark）及四种动态方案均亏损 3.57%。严格门槛在短窗口下错过了这段上涨。月均值显著性检验没有直接衡量下月收益的可预测性。回测未另计组合切换摩擦，本期没有实际切换。
+
+## 研究边界与复现
+
+沿用成员 A 的理论成交、行业快照及退市处理假设。所有检验为逐项名义 5%，多项探索结果未经多重比较调整。核心结论限于这条样本和给定模拟机制。完整参数表、逐月决策、净值与功效标准误见 results 目录。运行 run.R 从原始月表重算全部结果。
+
