@@ -1,6 +1,27 @@
-# 数据收集与低估值投资策略
+# A 股低市盈率策略的超额收益与统计推断
 
-本目录完成《交接_数据收集与基准策略.md》中的数据与策略部分。原始资料和课程其他目录保持原状。不在此阶段实现 Bootstrap、Newey–West 或显著性检验。
+研究样本覆盖 2017 年 1 月至 2026 年 10 月。主分析采用 [118 个月的收益表](data/processed/excess_returns.csv) 中的 `excess_ret_net`，即延迟执行的策略净收益减去历史沪深 300 成分等权基准毛收益。
+
+| 研究环节 | 报告与代码 |
+| --- | --- |
+| 数据采集与组合回测 | [回测报告源文件](reports/value_strategy_report.Rmd) · [采集与回测脚本](scripts/) |
+| 成员 A · 数据核查与基础诊断 | [数据说明](member%20A/数据说明与基础诊断.md) · [统计分析接口](member%20A/统计分析数据接口.md) · [Python 脚本](member%20A/scripts/04_basic_analysis.py) |
+| 成员 C · 实证推断与检验功效 | [图文报告](member_C/README.md) · [离线 HTML](member_C/report.html) · [R Markdown](member_C/report.Rmd) · [实验结果](member_C/results/) |
+
+## 成员 C 的主要结果与复现
+
+样本月均净超额收益为 **0.2543%**。普通 t、Newey–West、移动区块与平稳 Bootstrap 的单侧 95% 下限均低于零，尚无充分证据说明总体月均超额收益为正。报告还比较了参数敏感性、四项稳健性检验、不同样本量下的功效和 60 个月滚动决策。
+
+成员 C 的实现使用 R，读取与成员 A 相同的月表。安装 R 4.2 或更高版本、ggplot2、knitr、rmarkdown 和 Pandoc 后，从仓库根目录执行以下命令即可重算，无需解压原始日线。
+
+```sh
+cd member_C
+Rscript run.R
+```
+
+## 数据采集与低估值投资策略
+
+下文记录基准回测。表中的月度毛超额尚未扣费，统计推断以页首的净超额口径为准。
 
 ## 本次运行结果
 
