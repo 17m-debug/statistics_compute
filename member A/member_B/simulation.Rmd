@@ -1,0 +1,468 @@
+---
+title: "月均超额收益的 95% 置信区间有多可靠？"
+subtitle: "统计计算 · 第二部分 ｜ 以 A 股价值策略为背景的 Monte Carlo 实验"
+lang: zh-CN
+output:
+  html_document:
+    toc: true
+    toc_float:
+      collapsed: false
+    toc_depth: 2
+    number_sections: true
+    theme: flatly
+    highlight: tango
+    code_folding: hide
+    self_contained: true
+    mathjax: null
+    pandoc_args: ["--mathml"]
+    css: report.css
+    fig_caption: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo=FALSE, message=FALSE,warning=TRUE,fig.width=10,fig.height=5.1,dpi=165,fig.path="figures/",dev="png",dev.args=list(type="cairo"),fig.align="center",out.width="100%")
+source("methods.R")
+d <- read.csv("results/summary.csv")
+x <- read.csv("monthly.csv")$excess_ret_net*100
+stopifnot(nrow(d)==80,all(d$M==2000),all(d$B==999),length(x)==118,
+          abs(sd(x)-4.2045)<.0001,all(table(d$id,d$method)==1))
+main <- subset(d,id<=8)
+nm <- c("普通 t","NW","MBB","SB")
+labs <- c("S1  独立正态","S2  AR −0.12","S3  AR −0.40","S4  AR +0.20","S5  AR +0.60","S6  GARCH","S7  AR-GARCH","S8  厚尾组合")
+cols <- c("#BB4E27","#007770","#4566AD","#854998")
+font <- if(.Platform$OS.type=="windows") "Microsoft YaHei" else "sans"
+style <- function(...) par(family=font,fg="#284854",col.axis="#385560",col.lab="#385560",las=1,mgp=c(2.6,.72,0),bty="n",...)
+tab <- function(z) knitr::kable(z,format="html",row.names=FALSE,escape=TRUE)
+mat <- function(key,ids=1:8) t(sapply(ids,function(i) d[d$id==i,key]))
+wide <- function(key,ids=1:8,names=labs,scale=100){
+ a <- mat(key,ids)*scale
+ u <- data.frame(names,matrix(sprintf("%.2f",a),ncol=4))
+ colnames(u) <- c("场景",nm)
+ tab(u)
+}
+``` 
+
+<div class="lede">
+第一部分观察到 118 个月的净超额收益，月均值为 0.2543%，标准差却达到 4.2045%。如果这段历史能重复很多次，标着“95%”的区间有多少次能包含真实均值？我们用已知真值的模拟序列检验四种方法。
+</div>
+
+<div class="metric-grid">
+<div class="metric"><span class="label">弱负相关 · ρ = −0.12</span><span class="value">94.60%</span><span class="detail">Newey–West 的覆盖率，目标为 95%</span></div>
+<div class="metric"><span class="label">强正相关 · ρ = 0.60</span><span class="value">66.90%</span><span class="detail">普通 t 的覆盖率，漏掉真值 662 次</span></div>
+<div class="metric"><span class="label">强正相关 · 零均值</span><span class="value">20.35%</span><span class="detail">普通 t 将无优势策略误判为有效的比例</span></div>
+</div>
+
+**主要发现。** 107 个相互重叠的滚动均值使普通 t 覆盖率从独立对照的 95.10% 降至 39.55%。 在与样本一阶相关接近的简化模型中，普通 t 区间偏宽，NW 的覆盖率与单侧误报率都接近目标。相关系数变为 +0.60 时，三种修正方法的覆盖率都只有约 86%。这说明仅凭方法名称或区间宽度无法判断推断是否可靠。下文所有百分比均来自正式模拟或明确标明的真实样本，覆盖率以 95% 为目标，单侧误报率以 5% 为目标。
+
+# 从回测到可验证的统计问题
+
+## 研究对象与真实样本
+
+每个月用低市盈率等权组合的扣费收益减去同期沪深 300 历史成分等权基准毛收益，记作 $X_t$。目标参数是 $\mu=E(X_t)$，即月度算术超额收益的总体均值。它与两个组合复合年化收益率之差不同，也没有剔除行业或风格风险。代码把原始小数乘 100，数值 0.25 表示月收益率 0.25%，区间长度用百分点表示。
+
+```{r calibration,echo=TRUE}
+data.frame(月数=length(x),均值=mean(x),标准差=sd(x),
+           一阶相关=as.numeric(acf(x,plot=FALSE)$acf[2])) |> round(4) |> tab()
+```
+
+第一部分的 2017 年 1 月至 2026 年 10 月只有一条历史路径。对它可以估计区间，但不知道真值，自然无法观察反复取样的覆盖率。我们固定策略定义，直接生成其最终输出的月超额收益。这样可以改变依赖结构而保持均值与波动尺度可控。模拟没有重建股票价格、财务数据或选股过程，结论也不检验回测中的成交假设。
+
+## 两层重复各自解决什么问题
+
+1. **外层重复市场历史。** 每组生成 2,000 条独立模拟路径，主实验每条 118 个月。每次都把同一条路径交给四种方法，记录区间端点与单侧下限。真值只在生成与评分时使用。
+2. **内层估计抽样分布。** 每条路径内部，MBB 和 SB 各重抽 999 次，每次保留原样本长度。内层分位数给出这条路径的区间；外层命中比例才是覆盖率。
+3. **改变一项条件再比较。** 主实验 8 组，另加 4 组 AR 相关强度、4 组样本长度、4 组调参对照。再加入 1 组 AR(3) 和 5 组窗口实验，合计 26 组、52,000 条路径、208,000 个双侧区间、103,896,000 条重抽样序列。不同组使用不同随机种子，组内四种方法配对。
+
+# 如何构造模拟收益
+
+## 统一模型与方差控制
+
+将超额收益拆成长期均值和围绕均值的波动 $Y_t=X_t-\mu$。所有场景都可写为
+
+$$
+Y_t=\rho Y_{t-1}+\varepsilon_t,\qquad
+\varepsilon_t=\sqrt{h_t}Z_t,\qquad
+h_t=\omega+\alpha\varepsilon_{t-1}^2+\beta h_{t-1}.
+$$
+
+创新 $Z_t$ 相互独立、均值为 0、方差为 1。$\rho$ 控制上一期偏离均值的部分能延续多少。$\alpha$ 决定上次冲击对当前方差的影响，$\beta$ 决定方差本身的持续程度。后两项只依赖历史信息，所以给定过去时，当前创新的条件均值仍为 0。
+
+**为何不能给每个模型相同的扰动标准差？** 取 $|\rho|<1$ 且 $\alpha,\beta\geq0,\ \alpha+\beta<1$。由于创新与上一期收益不相关，平稳时有 $\operatorname{Var}(Y_t)=\rho^2\operatorname{Var}(Y_t)+E(h_t)$。另一方面，对方差递推式取期望可得 $E(h_t)=\omega/(1-\alpha-\beta)$。联立得到
+
+$$
+v=E(h_t)=(1-\rho^2)\sigma_X^2,\qquad
+\omega=(1-\alpha-\beta)v,\qquad \sigma_X=4.2045.
+$$
+
+例如从独立改为 $\rho=0.6$，创新标准差要降为 $0.8\sigma_X$。否则序列本身的波动也会增加，无法把区间变宽归因于时间依赖。这里控制的是理论无条件方差，每条路径的样本方差仍可随机变动。每条路径先模拟 500 期再丢弃，以减弱零初始偏离和初始方差 $v$ 的影响。
+
+## 八个主场景
+
+|组别|收益模型|ρ|α / β|创新|与谁比较，回答什么问题|
+|---|---|---:|---|---|---|
+|S1|独立正态|0|0 / 0|正态|检查经典 t 的基准表现|
+|S2|AR(1)|−0.12|0 / 0|正态|接近真实样本的一阶相关|
+|S3|AR(1)|−0.40|0 / 0|正态|相对 S2，反转增强后是否更保守|
+|S4|AR(1)|0.20|0 / 0|正态|相对 S1，弱正相关的影响|
+|S5|AR(1)|0.60|0 / 0|正态|相对 S4，持续性增强的影响|
+|S6|GARCH(1,1)|0|0.10 / 0.85|正态|相对 S1，只加入波动聚集|
+|S7|AR-GARCH|0.20|0.10 / 0.85|正态|相对 S4，叠加条件异方差|
+|S8|厚尾 AR-GARCH|0.20|0.10 / 0.85|标准化 t₅|相对 S7，只替换创新分布|
+
+S2 仅用真实样本的一阶相关和边际标准差校准。样本一阶相关为 −0.1224，不能据此认定真实市场服从 AR(1)。S6—S8 是压力测试，参数没有从这 118 个月中拟合。S8 取 $Z_t=T_t\sqrt{3/5}$，因为自由度 5 的 t 变量方差为 $5/3$。标准化后，厚尾创新与正态创新可以在同一方差尺度上比较。
+
+```{r paths,fig.height=6.4,fig.cap="图 1　同一纵轴下的六条示例路径。各面板共用相同的初始随机种子，便于区分收益反转、连续同向变化与波动聚集。示例不参与评分。"}
+style(mfrow=c(3,2),mar=c(2.2,3.4,2.2,1),cex=.89)
+for(i in c(1,3,5,6,7,8)){
+ set.seed(819)
+ y <- do.call(generate,as.list(scenarios[i,-1]))
+ plot(y,type="n",ylim=c(-26,26),axes=FALSE,xlab="",ylab="")
+ abline(h=c(-20,0,20),col="#d7e1e2")
+ axis(1,c(1,30,60,90,118),tick=FALSE,line=-.7)
+ axis(2,c(-20,0,20),tick=FALSE,line=-.5)
+ lines(y,col=if(i<6) cols[2] else cols[3],lwd=1.35)
+ title(labs[i],adj=0,cex.main=1,line=.3)
+}
+```
+
+横轴为月份，纵轴为月超额收益率（%）。S3 容易在零线上下来回切换，S5 的同向变化更容易延续。S6 中大冲击会抬高后续条件方差，但不会预先决定下一次冲击的正负。图中仅展示一次实现，模型的性质应从递推式与重复实验判断。
+
+# 四种区间怎样估计不确定性
+
+## 普通 t 与长期方差
+
+记样本均值为 $\bar X$，样本标准差为 $S$（分母 $n-1$）。独立正态下，$(\bar X-\mu)/(S/\sqrt n)$ 服从自由度 $n-1$ 的 t 分布。因此双侧区间为
+
+$$\bar X\ \pm\ t_{0.975,n-1} S/\sqrt n.$$
+
+问题出在标准误。把均值方差展开，平稳序列每对相隔 $j$ 期的观测都有相同协方差 $\gamma_j$，这样的无序对共有 $n-j$ 个。因此
+
+$$
+\operatorname{Var}(\bar X)=\frac{1}{n}\left[\gamma_0+
+2\sum_{j=1}^{n-1}(1-j/n)\gamma_j\right].
+$$
+
+对 AR(1)，$\gamma_j=\gamma_0\rho^j$。当样本较大时，等比求和给出标准误相对独立情形的倍数 $\sqrt{(1+\rho)/(1-\rho)}$。在 S2 中约为 0.89，在 S5 中约为 2。若正相关持续，同一方向的冲击会一起推高或压低样本均值；负相关则可能使前后的冲击互相抵消。
+
+## Newey–West HAC（NW）
+
+令 $u_t=X_t-\bar X$，样本自协方差使用统一分母 $n$。NW 估计长期方差，再除以样本量得到均值方差估计。
+
+$$
+\widehat\gamma_j=\frac{1}{n}\sum_{t=j+1}^n u_tu_{t-j},\qquad
+\widehat\Omega=\widehat\gamma_0+
+2\sum_{j=1}^{L}\left(1-\frac{j}{L+1}\right)\widehat\gamma_j.
+$$
+
+双侧区间为 $\bar X\pm z_{0.975}\sqrt{\widehat\Omega/n}$。主实验 $L=4$，Bartlett 权重依次为 0.8、0.6、0.4、0.2，不预白化、不加自由度修正。这里采用与前期实证相同的固定设定，便于第三部分直接比较，并未尝试寻找最优带宽。
+
+**为何强正相关下仍可能漏掉真值？** 即便把总体协方差代入，在 $\rho=0.6$ 时，四阶加权和与边际方差之比也只有 $1+2(0.8\rho+0.6\rho^2+0.4\rho^3+0.2\rho^4)\approx2.62$，而无限阶长期方差之比为 4。截断与降权会丢失相关信息，增大带宽又会引入更多估计噪声。固定带宽下不能期待仅增加样本量就消除这类截断偏差。
+
+## 移动区块 Bootstrap（MBB）
+
+逐月独立重抽会拆散相邻月份。MBB 将每段连续的 $k$ 个月当作一个抽样单位。主实验 $n=118,k=6$，得到 113 个可重叠区块。每次从 1 到 113 中独立、有放回抽出 20 个起点，取各自连续 6 个观测，按抽到的顺序拼接，截取前 118 个并求均值。
+
+例如 $n=8,k=3$ 时，起点 3、6、2 生成下标序列 **[3 4 5] [6 7 8] [2 3]**。块内顺序得到保留，拼接处的原始依赖可能断开。普通 MBB 不绕回序列开头，端点落入的候选区块比中间观测少。百分位区间因此可能出现中心偏移。
+
+## 平稳 Bootstrap（SB）
+
+先均匀抽取一个下标。此后每一步以 $p=1/k$ 的概率重新均匀挑选起点，否则沿用原下标的下一期，到达末尾后循环到首期。未截断的区块长度 $D$ 满足
+
+$$P(D=j)=p(1-p)^{j-1},\qquad E(D)=1/p=k.$$
+
+例如 **[7 8 1 2] [5] [3 4 5]** 是一次可能的重抽样。每个位置的边际下标都均匀分布，因而在给定数据后，重抽样均值的期望等于样本均值。与 MBB 相比，SB 同时改变了区块长度分布和边界处理，不能把差异全部归给其中一项。
+
+两法都用 999 个重抽样均值的 2.5% 和 97.5% 分位数作端点，采用 R 默认的 type 7 线性插值。平均区块长度与固定区块长度都设为 6，约跨两个季度。这是比较基准，季度调仓本身并不保证相关性只持续 6 个月。两法都要求依赖能由局部片段近似，未针对结构突变设计。
+
+# 怎样判断结果可靠
+
+## 覆盖率、长度与单侧误报
+
+第 $m$ 条路径的双侧区间记作 $[a_m,b_m]$，令 $C_m=I(a_m\le\mu\le b_m)$，$W_m=b_m-a_m$。报告 $\sum C_m/M$ 和 $\sum W_m/M$。**先看覆盖率离 95% 多远，再比较接近目标的方法谁更短。** 过宽区间也能得到很高覆盖率。
+
+“均值是否大于零”对应 $H_0:\mu\le0$ 对 $H_1:\mu>0$。单侧下限分别使用 t 或正态的 95% 分位数，或 Bootstrap 均值的 5% 分位数。仅当该下限严格大于 0 时拒绝原假设。真值为零时统计误报率，真值为正时统计功效。若拿双侧等尾 95% 区间的下端点作决策，单尾名义水平会变成 2.5%。
+
+## 模拟结果本身有多精确
+
+对每个评分量 $A_m$，用 $s_A/\sqrt M$ 估计 Monte Carlo 标准误（MCSE）。当覆盖率约为 95% 时，2,000 次重复给出的 MCSE 约 0.49 个百分点，正态近似的 95% 模拟误差范围约为 ±0.96 个百分点。较低的覆盖率往往对应更大的 MCSE。
+
+组内比较用同一条路径上的差 $D_m=C_{m,方法}-C_{m,t}$，配对标准误为 $s_D/\sqrt M$。这衡量两种方法覆盖率之差的模拟噪声，与某个投资策略均值的置信区间是两种不同的不确定性。表中误差已包含有限次重抽样带来的随机成分，不能消除估计方法自身的偏差。
+
+# 主实验结果
+
+## 相关方向改变了普通 t 的表现
+
+```{r dependence,fig.cap="图 2　横轴为 AR(1) 系数，纵轴为覆盖率（%）。虚线标出 95% 目标。右侧放大 −0.4 至 0.2 的中间区域，便于区分接近的曲线。"}
+style(mfrow=c(1,2),mar=c(3.7,3.2,2,1),oma=c(0,0,2,0),cex=.91)
+ids <- c(9,3,10,2,1,4,11,5,12)
+rr <- d$rho[match(ids,d$id)]
+for(j in 1:2){
+ ix <- if(j==1) 1:9 else 2:6
+ plot(rr[ix],rr[ix],type="n",ylim=if(j==1)c(45,101) else c(87,101),xlab="自相关系数",ylab="")
+ abline(h=axTicks(2),col="#e2ebed")
+ abline(h=95,lty=2,col="#182f35",lwd=1.5)
+ matlines(rr[ix],100*mat("cover",ids[ix]),col=cols,lty=1:4,lwd=2.2,pch=c(16,17,15,18),type="o")
+ title(c("全范围","局部放大")[j],adj=0,line=.3)
+}
+par(fig=c(0,1,0,1),mar=rep(0,4),new=TRUE)
+plot.new()
+legend("top",legend=nm,col=cols,lty=1:4,pch=c(16,17,15,18),lwd=2,bty="n",horiz=TRUE,cex=.88)
+```
+
+从 $\rho=-0.6$ 到 $+0.8$，普通 t 覆盖率从 100% 降至 48.80%。负相关使均值波动缩小，普通 t 仍保留接近独立情形的区间长度；当相关为正时，同样长度又无法覆盖实际波动。在最强的正相关场景下，NW、MBB、SB 分别覆盖 76.45%、77.05%、79.65%，没有一种达到 95%。
+
+```{r heatmap,fig.height=5.25,fig.cap="图 3　八个主场景的实际覆盖率（%）。底色按与 95% 的绝对距离分组，数值用于判别偏高或偏低。"}
+style(mar=c(2.6,9,2.7,.6))
+plot.new()
+plot.window(xlim=c(.5,4.5),ylim=c(.5,8.5),xaxs="i",yaxs="i")
+axis(2,8:1,labs,tick=FALSE,cex.axis=.86)
+axis(3,1:4,nm,tick=FALSE)
+pal <- c("#D5EEE8","#F5E9C8","#F1C2A4","#963D29")
+for(i in 1:8)for(j in 1:4){
+ v <- mat("cover")[i,j]*100
+ b <- 1+sum(abs(v-95)>c(1,3,8)+1e-8)
+ rect(j-.49,9-i-.47,j+.49,9-i+.47,col=pal[b],border=NA)
+ text(j,9-i,sprintf("%.2f",v),col=if(b==4)"white" else "#233D42",font=2)
+}
+legend(2.5,.27,xjust=.5,legend=c("≤1","1 至 3","3 至 8",">8 个百分点"),fill=pal,border=NA,bty="n",horiz=TRUE,xpd=NA,cex=.82)
+```
+
+- **独立正态 S1。** 普通 t 覆盖 95.75%，MCSE 为 0.45 个百分点，与精确理论值相容。MBB 和 SB 分别为 92.35% 和 92.50%。在独立样本上额外分块、使用未学生化百分位端点，并未改善覆盖。
+- **弱负相关 S2。** 普通 t 覆盖 97.55%，误报只有 2.95%。NW 覆盖 94.60%，误报 5.00%。MBB 和 SB 覆盖 93.25% 和 93.50%。在这个预定模型下，NW 在两项校准指标上均较接近目标。
+- **负相关增强至 S3。** t 覆盖 99.80%，误报仅 0.55%。两种区块法均覆盖 95.50%，相同的点估计并不意味着两法对每条序列都作出相同判断。
+- **正相关 S4、S5。** 普通 t 从 88.20% 降至 66.90%。S5 中三种修正方法相对 t 提升约 19 个百分点，但它们相互之间的差距仅 0.30 个百分点以内，无法据此排出稳定名次。
+
+```{r pair}
+u <- subset(main,id==5 & method!="t")
+tab(data.frame(方法=u$method,覆盖增量=round(100*u$cp_minus_t,2),配对MCSE=round(100*u$diff_mcse,2),
+下界=round(100*(u$cp_minus_t-1.96*u$diff_mcse),2),上界=round(100*(u$cp_minus_t+1.96*u$diff_mcse),2)))
+```
+
+表中单位为百分点，区间为 S5 各方法相对 t 的覆盖增量的近似 95% 模拟误差区间。三个区间均远离零，说明改善幅度明显超出本次模拟噪声。它们不检验 NW 与两种 Bootstrap 之间的两两差异。
+
+## 波动聚集和厚尾是否改变结论
+
+S1 与 S6 的普通 t 覆盖率分别为 95.75% 与 95.40%，相差 0.35 个百分点。独立两组的差值 MCSE 约为 0.65 个百分点，因此没有足够证据认为这里单独加入 GARCH 显著损害了 t 区间。纯 GARCH 创新有条件异方差，但相邻收益没有线性协方差，长期方差仍可等于边际方差。
+
+再比较相同 $\rho=0.2$ 的 S4、S7、S8。NW 的覆盖率依次为 92.10%、92.35%、92.35%，SB 为 90.75%、90.80%、90.55%。在本组参数下，波动聚集与厚尾带来的点估计变化小于相关方向变化造成的差距。不能由此推出厚尾对所有模型都无影响，尤其没有考察偏态、无限方差或结构突变。
+
+## 区间短了多少，误报增加多少
+
+```{r tradeoff,fig.height=5.6,fig.cap="图 4　左侧为平均区间长度，右侧为真值为零时的单侧误报率。虚线是 5% 目标。两侧同行对应同一个场景。"}
+style(mfrow=c(1,2),oma=c(3,0,0,0),cex=.92)
+for(j in 1:2){
+ par(mar=c(3,if(j==1)8.4 else 2,2.6,.8))
+ a <- if(j==1) mat("width") else mat("reject")*100
+ plot(0,0,type="n",xlim=if(j==1)c(.85,2.55) else c(0,22),ylim=c(.5,8.5),xlab="",ylab="",yaxt="n")
+ if(j==1) axis(2,8:1,labs,tick=FALSE,cex.axis=.88)
+ abline(h=8:1,col="#e3eaeb")
+ if(j==2) abline(v=5,lty=2)
+ for(h in 1:4) points(a[,h],8:1+(2.5-h)*.17,pch=c(16,17,15,18)[h],col=cols[h],cex=1.1)
+ title(c("平均长度（百分点）","误报率（%）")[j],adj=0,line=.65)
+}
+par(fig=c(0,1,0,1),mar=rep(0,4),new=TRUE)
+plot.new()
+legend("bottom",nm,col=cols,pch=c(16,17,15,18),horiz=TRUE,bty="n")
+```
+
+**平均长度（百分点）**
+
+```{r lengths}
+wide("width",scale=1)
+```
+
+**第一类错误率（%）**
+
+```{r errors}
+wide("reject")
+```
+
+在 S2 中，NW 的平均长度比 t 缩短约 12.6%，同时误报率从 2.95% 回到 5.00%。而 S5 中最短的是 t，长度仅 1.51 个百分点，每 2,000 条实际均值为零的路径却有 407 条被判为显著正收益。SB 将误报降至 209 条，仍是名义水平下预期 100 条的两倍以上。区间较短有时意味着更精确，有时意味着漏掉了重要的不确定性。
+
+# 样本量与调参对照
+
+## 从 5 年到 20 年
+
+固定 $L=4,k=6$，表中为覆盖率（%）。每个样本量都重新生成 2,000 条路径。
+
+```{r size}
+sid <- c(13,2,15,14,5,16)
+wide("cover",sid,paste(rep(c("ρ = −0.12","ρ = +0.60"),each=3)," / n =",rep(c(60,118,240),2)))
+```
+
+弱负相关下，SB 从 90.65% 提高到 94.60%，样本变长后固定区块占整条序列的比例下降。强正相关下，即使积累 240 个月，三种修正方法的覆盖率仍在 87%—88% 左右。普通 t 的区间长度从 2.10 降到 1.06 个百分点，覆盖率仍在约 66%—67%。样本变长能缩短区间，却不能自动修复忽略协方差造成的相对误差。
+
+## 滞后与区块长度的取舍
+
+```{r tuning}
+tid <- c(17,2,19,18,5,20)
+wide("cover",tid,paste(rep(c("ρ = −0.12","ρ = +0.60"),each=3),rep(c("L=3 / k=3","L=4 / k=6","L=12 / k=12"),2)))
+```
+
+表中仍为覆盖率（%）。只读 NW 列时比较 $L$，只读 MBB 和 SB 列时比较 $k$。普通 t 不依赖这两个参数，行间小幅差异来自独立模拟路径。不同组未配对，不能把微小变化解释成调参收益。
+
+- 在弱负相关下，区块长度为 3 时，MBB 和 SB 分别覆盖 95.35% 与 94.95%。长度增至 12 时下降到 90.15% 与 89.70%。此时 MBB 每次只抽 10 个块，重组的自由度较少。NW 同样出现较长滞后表现更差的情况。
+- 在强正相关下，MBB 从 3 个月的 81.25% 升到 6 个月的 86.35%，再到 12 个月的 85.05%。过短区块切断依赖，过长区块减少可用块数。现有实验没有证明 6 个月对其他市场最优。
+- 对第三部分，建议预先保留主设定，另报 3、12 个月的敏感性结果。不能在看过显著性之后只保留有利的一组。
+
+# 与成员 A 衔接：107 个窗口有多少信息？
+
+## 先验证数据，再区分两个参数
+
+A 的 `rolling_12m_net.csv` 使用的是**两条复利曲线之差**。设策略扣费月收益与等权基准毛收益的小数值为 $P_t,B_t$。A 的年度超额（百分点）为
+
+$$G_t=100\left[\prod_{i=0}^{11}(1+P_{t-i})-\prod_{i=0}^{11}(1+B_{t-i})\right].$$
+
+用原月表重算的 107 项与 A 文件逐项一致（容差 $10^{-7}$ 个百分点），样本一阶相关约为 0.848。相邻两行共享 11 个月，即使底层收益独立，滚动序列也可能高度相关。这不是原月度收益存在强自相关的证据。
+
+为单独识别重叠效应，另设算术平均 $Y_t=(X_t+\cdots+X_{t-11})/12$。此时 $E(Y_t)=\mu$，与原月均目标一致。若 $X_t$ 独立同方差，则 $\operatorname{Var}(Y_t)=\sigma_X^2/12$，滞后 $j$ 时共享 $12-j$ 项，故 $\rho_j=(12-j)/12$（$1\le j\le11$），更远时为零。对 107 个窗口用有限样本方差公式计算：
+
+```{r effective,echo=TRUE}
+j <- 1:11
+inflation <- 1+2*sum((1-j/107)*(1-j/12))
+round(c(方差倍数=inflation,标准误倍数=sqrt(inflation),等效独立窗口数=107/inflation),2)
+```
+
+这里的等效样本量以**同样边际方差的独立窗口**为单位，并非只剩下这些个月。约 3.4 倍的标准误差异，已经足以让名义 95% 的区间漏掉大量真值。
+
+## 受控实验与复利口径复核
+
+- **22 组**直接生成 107 个独立正态观测，标准差为真实月标准差除以 $\sqrt{12}$。**23 组**从 118 个独立正态月度收益构造 107 个滚动平均。两组的单个观测分布、样本量及目标均值完全相同，只有依赖结构不同。
+- **24、25 组**保持 23 组的数据生成模型，加长 NW 截断阶数及区块长度。每组使用独立种子。
+- **26 组**模拟 118 对跨月独立的二元正态月收益，保留实证样本两列的协方差矩阵（同期相关约 0.707），将两个均值统一设为两列样本均值的平均值 0.4678%。跨月独立意味着两条 12 个月复利因子的期望都等于 $(1+0.004678)^{12}$（近似），因此 $E(G_t)=0$。该组研究年度复利差，不与月均组直接比较区间长度。实际市场中的收益依赖、财务变化及调仓过程没有在本组复原。
+
+```{r extsetup}
+ext <- read.csv("results/extension.csv")
+allres <- read.csv("results/all_scenarios.csv")
+gridtable <- function(rows){
+ u <- subset(ext,id %in% rows)
+ tab(data.frame(组号=u$id,方法=u$method,覆盖率=round(100*u$cover,2),
+     绝对覆盖误差=round(100*u$ace,2),平均长度=round(u$width,3),
+     误报率=round(100*u$reject,2),覆盖率MCSE=round(100*u$cover_mcse,2)))
+}
+``` 
+
+```{r overlap,fig.height=5.4,fig.cap="图 5　相同的 107 个观测，独立与重叠的覆盖率截然不同。右侧的实际误报率应接近 5%。复利组单独评价年度目标。"}
+style(mfrow=c(1,2),oma=c(0,0,3.2,0),cex=.94)
+for(h in 1:2){
+ par(mar=c(2.5,if(h==1)8.8 else 1.3,2.4,.6))
+ plot(0,type="n",xlim=if(h==1)c(32,101) else c(0,36),ylim=c(.5,5.5),yaxt="n",xlab="",ylab="")
+ if(h==1)axis(2,5:1,c("独立 107","滚动 4 / 6","滚动 11 / 12","滚动 23 / 24","复利 4 / 6"),tick=FALSE)
+ abline(h=5:1,col="#E4E9EC")
+ abline(v=c(95,5)[h],col="#244249",lty=2)
+ for(ii in 1:4){
+  a <- subset(ext,method==c("t","NW","MBB","SB")[ii] & id>21)
+  y <- 5:1+(2.5-ii)*.17
+  v <- 100*(if(h==1) a$cover else a$reject)
+  points(v,y,pch=c(16,17,15,18)[ii],col=cols[ii],cex=1.1)
+ }
+ title(c("覆盖率（%）","单侧误报率（%）")[h],adj=0,line=.5)
+}
+par(oma=rep(0,4),fig=c(0,1,0,1),mar=rep(0,4),new=TRUE)
+plot.new()
+legend("top",nm,col=cols,pch=c(16,17,15,18),bty="n",horiz=TRUE)
+```
+
+图中数字对依次为 NW 的 $L$ 与 Bootstrap 的 $k$。表中覆盖率和误报率用 % 表示，长度、覆盖误差和 MCSE 用百分点表示。
+
+```{r overlap_table}
+gridtable(22:26)
+```
+
+普通 t 从独立对照的 95.10% 降至重叠算术均值的 39.55%，误报率从 5.10% 跳到 32.90%。两组覆盖率相差 55.55 个百分点，远大于约 1.2 个百分点的差值标准误。按 A 的年度复利差公式，普通 t 同样只覆盖 42.40%，说明换成实际使用的复利构造后，风险仍然存在。
+
+**把参数调到 12 个月能解决吗？** 23 组中 SB 覆盖率为 76.95%；把平均块长改为 12 后升至 79.70%，改为 24 后又回落到 75.85%。NW 使用 11 阶时虽已涉及全部非零理论相关阶数，仍会给远端协方差较小权重，覆盖率只有 82.60%。因此，第三部分以 118 个单月观测为主更容易解释；若要研究年度复利差，应围绕年度目标另行设计推断，例如从底层成对月收益重抽后重新滚动，本次未检验该替代方案。
+
+# 与成员 C 衔接：拟合 AR(3) 后发生了什么？
+
+## 相同的一阶相关不等于相同的长期方差
+
+S2 只匹配一阶样本相关。为对接 C，新增第 21 组（S9），用 `ar.yw(x, aic=FALSE, order.max=3)` 固定阶数拟合，得到
+
+$$Y_t=-0.1637Y_{t-1}-0.1545Y_{t-2}-0.2038Y_{t-3}+\varepsilon_t.$$
+
+这里的回归系数不是样本 ACF。使用未舍入系数和 `ARMAacf` 给出的理论相关 $r_j$，设置 $\sigma_\varepsilon=s_X\sqrt{1-\sum_{j=1}^3\phi_j r_j}=4.0525$ 个百分点。按 C 的实现，`arima.sim` 预热 200 期，保留 118 期。AR(3) 的理论长期方差为 $\sigma_\varepsilon^2/(1-\sum\phi_j)^2$，相对独立情形的渐近标准误倍数约 0.63，低于 S2 的 0.89。三阶拟合是情景校准，不代表已确认真实序列存在三阶自回归。
+
+```{r ar3}
+gridtable(21)
+```
+
+普通 t 覆盖率达到 99.85%，误报率仅 0.30%，显示其偏保守。三种修正方法的平均长度从约 1.53 缩至 1.08—1.12 个百分点，覆盖率仍在 96.75% 到 97.60% 之间。MBB 与 SB 的覆盖率相差仅 0.15 个百分点，不能据此择优。S2 中 NW 接近目标的结论不能直接照搬到三阶校准情景。
+
+## 只核对一个效应量，功效曲线交给 C
+
+下表比较两个独立程序在 $\mu=0$ 时的误报率与 $\mu=0.25\%$ 时的功效。四种区间具有位置等变性，整条路径加 0.25 后下限同步增加 0.25，因此可复用同一批重抽样下标。B 使用 2,000 × 999，C 使用 1,000 × 499；按独立模拟近似，差值标准误取两组 MCSE 平方和的平方根。不同内层次数也可能造成轻微系统差异。
+
+```{r compare}
+cc <- read.csv("results/crosscheck.csv")
+tab(data.frame(月均百分比=cc$mu_pp,方法=cc$method,B拒绝率=round(100*cc$rate_B,2),
+ C拒绝率=round(100*cc$rate_C,2),差值百分点=round(100*cc$difference,2),
+ 差值MCSE=round(100*cc$se_independent,2)))
+```
+
+在 0.25% 的假定优势下，B 的拒绝率为 5.85% 至 20.80%，C 为 6.20% 至 22.70%。八项差异均小于 1.5 个合并标准误。两份程序给出了相近的判断，但这不能证明全部实现完全相同。仅凭 118 个月，微小的真实收益优势也很可能无法通过检验。真实单侧下限、完整功效曲线与动态决策见成员 C。
+
+# 覆盖误差与计算成本
+
+绝对覆盖误差定义为 $100|\widehat{CP}-0.95|$ 个百分点。图左只汇总 S1—S9，每种情景等权；排除重复调参与不同年度目标，避免多次计算某一模型。此权重不代表真实市场发生的概率。图右用预生成的同一批 100 条 S2 路径，在单进程下计时 7 轮，随机轮换方法顺序。t 与 NW 每轮分别循环 40 与 10 遍后折算单次时间，MBB 和 SB 每次重抽 999 次。计时包含构造双侧区间与单侧下限，不包含生成路径、读写或绘图。
+
+```{r cost,fig.height=4.3,fig.cap="图 6　左为九个预设月度情景的平均绝对覆盖误差，右为单条路径的本机耗时中位数（对数轴），横线为七轮最小值至最大值。"}
+tm <- read.csv("results/time_ms.csv")
+ace <- sapply(names(tm),function(m)100*mean(subset(allres,method==m & id %in% c(1:8,21))$ace))
+med <- apply(tm,2,median)
+style(mfrow=c(1,2),mar=c(3,4.8,2.6,1),cex=.95)
+plot(0,type="n",xlim=c(0,max(ace)*1.32),ylim=c(.5,4.5),yaxt="n",xlab="",ylab="")
+axis(2,4:1,nm,tick=FALSE)
+segments(0,4:1,ace,4:1,col=cols,lwd=9)
+text(ace,4:1,sprintf("%.2f",ace),pos=4,cex=.87)
+title("平均绝对覆盖误差（百分点）",adj=0,line=.4)
+plot(1,1,type="n",log="x",xlim=c(.005,85),ylim=c(.5,4.5),yaxt="n",xaxt="n",xlab="",ylab="")
+axis(1,c(.01,.1,1,10),c("0.01","0.1","1","10"))
+axis(2,4:1,nm,tick=FALSE)
+abline(v=c(.01,.1,1,10),col="#d8e2e2")
+segments(apply(tm,2,min),4:1,apply(tm,2,max),4:1,col=cols,lwd=3)
+points(med,4:1,col=cols,pch=16,cex=1.2)
+text(apply(tm,2,max),4:1,sprintf("%.3f",med),pos=4,cex=.82)
+title("单次区间计算（毫秒）",adj=0,line=.4)
+```
+
+按本次实现，普通 t 只需一次均值、标准差计算；NW 额外估计多阶协方差；MBB 与 SB 要处理约 $Bn$ 个重抽样观测。SB 还需要为每个位置生成重启标记和起点。速度差距受向量化方式、处理器和内存分配影响，不能当成算法的固定常数。实际选择时先核对目标场景的覆盖与误报，再看精度和耗时。
+
+# 结论与复现
+
+**如何选方法。** 在独立正态模型中可用普通 t。若研究场景近似 S2，NW 的主设定同时接近双侧与单侧目标，适合作为实证解释的重点，另外三种方法仍应并列报告。若发现强持续性，四种主设定均欠覆盖，应先检查更长依赖尺度与参数敏感性。相同模型、样本量和区块设置是这些判断的适用边界。
+
+**局限。** 真实收益可能有行业集中、调仓效应和均值漂移。主实验固定总体均值及边际方差，未将选股规则筛选、交易摩擦的不确定性和多重策略比较纳入模拟。只考察百分位区间；学生化区间、其他核函数和自动带宽需要新的对照实验。
+
+## 文件与运行步骤
+
+在 RStudio 中将工作目录设为本报告所在目录。已有结果可直接渲染。完整重算需要基础 R 和自带的 parallel 包，渲染另需 knitr、rmarkdown 与 Pandoc。脚本按组保存结果，最多启用 8 个进程。静态报告可用已保存结果渲染。完整重算会刷新计时；脚本与正文数字均以本次提交的参数为准。
+
+```{r rerun,echo=TRUE,eval=FALSE}
+options(memberB.force=TRUE)
+source("run.R")
+source("extended.R"); extend()
+source("benchmark.R"); benchmark()
+source("assemble.R")
+source("verify.R")
+rmarkdown::render("simulation.Rmd", encoding="UTF-8")
+```
+
+- `monthly.csv` 是第一部分 `data/processed/excess_returns.csv` 的副本，用于核对真实尺度、拟合 AR(3) 和校准两列同期协方差。`methods.R` 含序列生成、区间及评分函数。`run.R` 设置实验网格与随机种子，组号为 $i$ 时种子为 $20261221+i$。
+- `results/summary.csv` 每行对应一个场景与一种方法。`cover`、`reject`、`power025`、`power050` 以 0 到 1 表示；`width` 为百分点。后缀 `_mcse` 表示模拟标准误。`cp_minus_t` 和 `diff_mcse` 记录相对普通 t 的配对差及其标准误。
+- `results/run01.csv` 至 `run20.csv` 为分组结果，`session.txt` 记录软件环境。图形单独保存在 `figures/`。正文数值描述对应本次固定参数运行，修改设计后要同步更新文字。
+ 
+- `results/all_scenarios.csv` 汇总 26 组及绝对覆盖误差 `ace`（比例）；`extension.csv` 仅对 AR(3) 记录 0.25% 功效，空白项表示未计算。`A_rolling.csv` 和 `C_power.csv` 是 A 的滚动表和 C 的功效表快照。`assemble.R` 复核窗口、汇总结果、生成跨组对照。
+
+## 核心 R 实现
+
+展开代码可查看完整实现。每列代表一个重抽样序列。SB 用最近重启位置和距该位置的步数计算循环下标，避免逐月执行 R 循环。请留意 `generate` 的 `sigma`、`mu` 单位为百分点。
+
+```{r implementation,echo=TRUE,eval=FALSE,code=c(readLines("methods.R"),readLines("extended.R"))}
+```
+
+## 方法参考
+
+1. Newey 与 West（1987），异方差和自相关一致的协方差估计。[论文与算法说明](https://sandwich.r-forge.r-project.org/reference/NeweyWest.html)。本实验使用显式 Bartlett 加权，未使用默认预白化。
+2. Künsch（1989），平稳序列区块重抽样；Politis 与 Romano（1994），平稳 Bootstrap。[R boot 包时间序列重抽样文档与原始文献](https://stat.ethz.ch/R-manual/R-devel/library/boot/html/tsboot.html)。本实验手写非循环 MBB 与循环 SB。
+3. Morris、White 与 Crowther（2019），模拟研究设计与 Monte Carlo 误差报告。[Using simulation studies to evaluate statistical methods](https://doi.org/10.1002/sim.8086)。
